@@ -45,7 +45,7 @@ if prompt:
             try:
                 agent=FinanceAgent(api_key,model)
                 with st.spinner("正在分析資料…"):
-                    answer=agent.answer(prompt,st.session_state.messages[:-1])
+                    answer=agent.answer(prompt,st.session_state.messages[:-1],st.session_state.report_index)
             except Exception as exc: answer=f"執行失敗：{exc}"
         st.markdown(answer)
     st.session_state.messages.append({"role":"assistant","content":answer})
