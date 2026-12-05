@@ -18,6 +18,12 @@ class ReportIndex:
         self.chunks=[]
         self.vectors=None
 
+    def __deepcopy__(self, memo):
+        # Gradio State deep-copies values between events. The index is treated as
+        # immutable after construction, so share it instead of duplicating the
+        # SentenceTransformer model and embedding matrix on every interaction.
+        return self
+
     @property
     def model(self):
         if self._model is None:
