@@ -1,11 +1,12 @@
-"""Streamlit interface for Financial Research Copilot."""
+"""Gradio interface for Financial Research Copilot."""
+from __future__ import annotations
+
 import os
-import tempfile
 from pathlib import Path
 
+import gradio as gr
 import pandas as pd
 import plotly.express as px
-import streamlit as st
 import yfinance as yf
 from dotenv import load_dotenv
 
@@ -14,157 +15,235 @@ from src.finance_agent.market_data import normalize_ticker
 from src.finance_agent.rag import ReportIndex
 
 load_dotenv()
-st.set_page_config(page_title="Financial Research Copilot", page_icon="📈", layout="wide")
-st.title("📈 Financial Research Copilot")
-st.caption("以可追溯資料與工具調用為核心的 AI 財務研究助理｜研究用途，不構成投資建議")
+DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+DEFAULT_API_KEY = os.getenv("GROQ_API_KEY", "")
 
-with st.sidebar:
-    st.header("工作區設定")
-    api_key = st.text_input("Groq API Key", value=os.getenv("GROQ_API_KEY", ""), type="password")
-    model_name = st.text_input("Groq Model", value=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
-    st.divider()
-    st.subheader("財報知識庫（RAG）")
-    uploads = st.file_uploader("上傳文字型 PDF 財報", type=["pdf"], accept_multiple_files=True)
-    if "report_index" not in st.session_state:
-        st.session_state.report_index = ReportIndex()
-    if st.button("建立 / 重建 PDF 索引", disabled=not uploads, use_container_width=True):
-        index = ReportIndex()
-        progress = st.progress(0)
-        status = st.empty()
-        for i, uploaded in enumerate(uploads):
-            status.write(f"正在處理：{uploaded.name}")
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-                tmp.write(uploaded.getvalue())
-                temp_path = tmp.name
-            try:
-                count = index.add_pdf(temp_path)
-                st.write(f"{uploaded.name}：已建立 {count} 個文字區塊")
-            finally:
-                Path(temp_path).unlink(missing_ok=True)
-            progress.progress((i + 1) / len(uploads))
-        st.session_state.report_index = index
-        st.session_state.indexed_files = [f.name for f in uploads]
-        st.success(f"索引完成，共 {len(index.chunks)} 個文字區塊")
-    if st.session_state.get("indexed_files"):
-        st.caption("已索引：" + "、".join(st.session_state.indexed_files))
-    st.caption("索引僅存在目前工作階段；掃描型 PDF 請先 OCR。")
+CSS = """
+.gradio-container {max-width: 1240px !important; margin: 0 auto !important;}
+#hero {padding: 22px 26px; border: 1px solid var(--border-color-primary); border-radius: 18px;
+       background: linear-gradient(120deg, var(--background-fill-secondary), var(--background-fill-primary));}
+#hero h1 {margin-bottom: 6px;}
+.muted {color: var(--body-text-color-subdued);}
+"""
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "last_trace" not in st.session_state:
-    st.session_state.last_trace = []
+def _history_for_agent(history):
+    clean = []
+    for item in history or []:
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+            content = item.get("content")
+            if isinstance(content, str) and content.strip():
+                clean.append({"role": item["role"], "content": content})
+    return clean[-12:]
 
-overview_tab, chat_tab, compare_tab, about_tab = st.tabs(
-    ["市場總覽", "AI 研究助理", "股票比較", "架構與限制"]
-)
 
-with overview_tab:
-    st.subheader("個股市場資料")
-    c1, c2 = st.columns([2, 1])
-    with c1:
-        symbol_input = st.text_input("股票代碼 / 公司名稱", "2330.TW", key="overview_ticker")
-    with c2:
-        period = st.selectbox("觀察期間", ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=2)
-    if st.button("取得市場資料", type="primary", key="load_overview"):
+def chat_reply(message, history, api_key, model_name, report_index):
+    history = list(history or [])
+    if not message or not message.strip():
+        return history, [], "請先輸入問題。", ""
+    if not api_key or not api_key.strip():
+        answer = "請先在左側設定區輸入 Groq API Key，再開始提問。"
+        history.extend([{"role": "user", "content": message},
+                        {"role": "assistant", "content": answer}])
+        return history, [], "尚未設定 API Key。", ""
+    try:
+        agent = FinanceAgent(api_key.strip(), (model_name or DEFAULT_MODEL).strip())
+        answer = agent.answer(message.strip(), history=_history_for_agent(history),
+                              report_index=report_index)
+        history.extend([{"role": "user", "content": message},
+                        {"role": "assistant", "content": answer}])
+        return history, agent.last_trace, f"完成｜本次工具呼叫 {len(agent.last_trace)} 次", ""
+    except Exception as exc:
+        answer = f"執行失敗：{type(exc).__name__}: {exc}"
+        history.extend([{"role": "user", "content": message},
+                        {"role": "assistant", "content": answer}])
+        return history, [], "執行失敗，請檢查 API Key、模型名稱與服務狀態。", ""
+
+
+def build_report_index(files):
+    if not files:
+        return None, "請先選擇至少一份 PDF。"
+    index = ReportIndex()
+    completed, errors = [], []
+    for file_obj in files:
+        path = getattr(file_obj, "name", file_obj)
         try:
-            symbol = normalize_ticker(symbol_input)
-            hist = yf.Ticker(symbol).history(period=period, auto_adjust=True)
-            if hist.empty:
-                st.warning("目前沒有可用的價格資料。")
-            else:
-                first, last = float(hist["Close"].iloc[0]), float(hist["Close"].iloc[-1])
-                ret = (last / first - 1) * 100
-                daily = hist["Close"].pct_change().dropna()
-                vol = daily.std() * (252 ** 0.5) * 100 if len(daily) > 1 else float("nan")
-                m1, m2, m3 = st.columns(3)
-                m1.metric("最新收盤價", f"{last:,.2f}")
-                m2.metric("區間報酬率", f"{ret:+.2f}%")
-                m3.metric("年化波動度", f"{vol:.2f}%" if pd.notna(vol) else "N/A")
-                fig = px.line(hist.reset_index(), x="Date", y="Close", title=f"{symbol}｜調整後價格")
-                st.plotly_chart(fig, use_container_width=True)
-                with st.expander("檢視原始資料"):
-                    st.dataframe(hist.tail(20), use_container_width=True)
-                st.caption("來源：Yahoo Finance via yfinance；資料可能延遲、缺漏或修訂。")
+            count = index.add_pdf(str(path))
+            completed.append(f"- **{Path(path).name}**：{count} 個文字區塊")
         except Exception as exc:
-            st.error(f"資料取得失敗：{exc}")
+            errors.append(f"- **{Path(path).name}**：{type(exc).__name__}: {exc}")
+    if not completed:
+        return None, "PDF 索引建立失敗：\n" + "\n".join(errors)
+    message = "### PDF 知識庫已建立\n" + "\n".join(completed)
+    if errors:
+        message += "\n\n### 未成功處理\n" + "\n".join(errors)
+    message += f"\n\n共建立 **{len(index.chunks)}** 個文字區塊。索引保存在目前執行階段記憶體中。"
+    return index, message
 
-with chat_tab:
-    st.subheader("與財務研究 Agent 對話")
-    st.write("可詢問公司概況、歷史價格、股票比較，或針對已索引 PDF 財報進行檢索。")
-    for item in st.session_state.messages:
-        with st.chat_message(item["role"]):
-            st.markdown(item["content"])
-    prompt = st.chat_input("例如：比較台積電與 NVIDIA 過去六個月的報酬，並說明差異")
-    if prompt:
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
-        with st.chat_message("assistant"):
-            if not api_key:
-                answer = "請先在左側輸入 Groq API Key。"
-                st.warning(answer)
-            else:
-                try:
-                    agent = FinanceAgent(api_key, model_name)
-                    with st.spinner("Agent 正在判斷任務並調用資料工具…"):
-                        answer = agent.answer(
-                            prompt,
-                            st.session_state.messages[:-1],
-                            st.session_state.report_index,
-                        )
-                    st.markdown(answer)
-                    st.session_state.last_trace = agent.last_trace
-                except Exception as exc:
-                    answer = f"執行失敗：{type(exc).__name__}: {exc}"
-                    st.error(answer)
-        st.session_state.messages.append({"role": "assistant", "content": answer})
-    if st.session_state.last_trace:
-        with st.expander("查看 Agent 工具執行紀錄", expanded=False):
-            for item in st.session_state.last_trace:
-                st.markdown(f"**{item['tool']}**")
-                st.json({"arguments": item["arguments"], "result": item["result"]})
 
-with compare_tab:
-    st.subheader("雙股票績效比較")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        ticker_a = st.text_input("股票 A", "2330.TW")
-    with c2:
-        ticker_b = st.text_input("股票 B", "NVDA")
-    with c3:
-        compare_period = st.selectbox("比較期間", ["1mo", "3mo", "6mo", "1y", "2y", "5y"], index=2)
-    if st.button("比較績效", type="primary"):
-        try:
-            a, b = normalize_ticker(ticker_a), normalize_ticker(ticker_b)
-            data = yf.download([a, b], period=compare_period, auto_adjust=True, progress=False)
-            close = data["Close"] if isinstance(data.columns, pd.MultiIndex) else data[["Close"]]
-            close = close.dropna(how="any")
-            if close.empty or a not in close.columns or b not in close.columns:
-                st.warning("兩檔股票沒有足夠的共同交易日資料。")
-            else:
-                indexed = close.div(close.iloc[0]).mul(100)
-                chart_data = indexed.rename_axis("Date").reset_index().melt(
-                    id_vars="Date", var_name="Ticker", value_name="Index (Start=100)"
-                )
-                st.plotly_chart(px.line(chart_data, x="Date", y="Index (Start=100)", color="Ticker"),
-                                use_container_width=True)
-                results = ((close.iloc[-1] / close.iloc[0] - 1) * 100).round(2)
-                st.dataframe(results.rename("Return (%)").to_frame(), use_container_width=True)
-        except Exception as exc:
-            st.error(f"比較失敗：{exc}")
+def market_overview(ticker_input, period):
+    try:
+        symbol = normalize_ticker(ticker_input)
+        frame = yf.Ticker(symbol).history(period=period, auto_adjust=True)
+        if frame.empty or "Close" not in frame:
+            return "目前沒有可用的價格資料，請確認股票代碼。", None, None
+        close = frame["Close"].dropna()
+        if close.empty:
+            return "目前沒有可用的收盤價資料。", None, None
+        first, last = float(close.iloc[0]), float(close.iloc[-1])
+        total_return = (last / first - 1) * 100
+        daily = close.pct_change().dropna()
+        volatility = daily.std() * (252 ** 0.5) * 100 if len(daily) > 1 else None
+        vol_text = f"{volatility:.2f}%" if volatility is not None and pd.notna(volatility) else "N/A"
+        summary = (
+            f"### {symbol} 市場概覽\n"
+            f"| 指標 | 數值 |\n|---|---:|\n"
+            f"| 最新調整後收盤價 | {last:,.2f} |\n"
+            f"| 區間報酬率 | {total_return:+.2f}% |\n"
+            f"| 年化波動度 | {vol_text} |\n"
+            f"| 資料期間 | {close.index[0].date()} 至 {close.index[-1].date()} |\n\n"
+            "資料來源：Yahoo Finance via yfinance。資料可能延遲、缺漏或修訂。"
+        )
+        chart = px.line(x=close.index, y=close.values,
+                        labels={"x": "Date", "y": "Adjusted Close"},
+                        title=f"{symbol}｜調整後價格")
+        chart.update_layout(hovermode="x unified", margin=dict(l=20, r=20, t=55, b=20))
+        return summary, chart, frame.tail(20).reset_index()
+    except Exception as exc:
+        return f"資料取得失敗：{type(exc).__name__}: {exc}", None, None
 
-with about_tab:
-    st.subheader("系統架構")
-    st.markdown("""
-    `Streamlit UI → FinanceAgent → Groq Native Function Calling → Allowlisted Python Tools`
 
-    - **Market data**：yfinance 取得市場資料，Python 計算報酬率與波動度。
-    - **RAG**：pypdf 逐頁抽取、Sentence Transformers 向量化、cosine similarity 檢索。
-    - **Traceability**：保留工具名稱、輸入參數與工具結果；PDF 檢索結果附檔名及頁碼。
-    - **Secrets**：本機使用環境變數；部署時使用 Streamlit Secrets，不要把 API Key 寫入程式碼。
-    """)
-    st.warning("本工具僅供研究與教育展示。Yahoo Finance 資料可能延遲或不完整；PDF 擷取可能漏掉表格與掃描文字。AI 輸出仍須核對原始資料，不構成投資建議。")
-    if st.button("清除對話與工具紀錄"):
-        st.session_state.messages = []
-        st.session_state.last_trace = []
-        st.rerun()
+def compare_performance(ticker_a, ticker_b, period):
+    try:
+        a, b = normalize_ticker(ticker_a), normalize_ticker(ticker_b)
+        if a == b:
+            return "請輸入兩個不同的股票代碼。", None
+        data = yf.download([a, b], period=period, auto_adjust=True, progress=False)
+        if data.empty or "Close" not in data:
+            return "無法取得比較資料，請確認股票代碼。", None
+        close = data["Close"]
+        if isinstance(close, pd.Series):
+            close = close.to_frame(name=a)
+        close = close.dropna(how="any")
+        if close.empty or a not in close.columns or b not in close.columns:
+            return "兩檔股票沒有足夠的共同交易日資料。", None
+        indexed = close.div(close.iloc[0]).mul(100)
+        chart_data = indexed.rename_axis("Date").reset_index().melt(
+            id_vars="Date", var_name="Ticker", value_name="Normalized Price (Start=100)")
+        chart = px.line(chart_data, x="Date", y="Normalized Price (Start=100)",
+                        color="Ticker", title=f"{a} vs. {b}｜績效比較（起點 = 100）")
+        chart.update_layout(hovermode="x unified", margin=dict(l=20, r=20, t=55, b=20))
+        returns = ((close.iloc[-1] / close.iloc[0] - 1) * 100).round(2)
+        rows = "\n".join(f"| {ticker} | {value:+.2f}% |" for ticker, value in returns.items())
+        summary = (f"### 比較結果（{period}）\n| 股票 | 區間報酬率 |\n|---|---:|\n{rows}\n\n"
+                   "計算方式：共同交易日的調整後收盤價；兩檔股票皆以期間首日設為 100。"
+                   "\n\n資料來源：Yahoo Finance via yfinance。")
+        return summary, chart
+    except Exception as exc:
+        return f"比較失敗：{type(exc).__name__}: {exc}", None
+
+
+with gr.Blocks(title="Financial Research Copilot", theme=gr.themes.Soft(), css=CSS) as demo:
+    report_state = gr.State(None)
+    gr.Markdown(
+        "<div id='hero'><h1>📈 Financial Research Copilot</h1>"
+        "<p>AI-powered financial analysis and research assistant</p>"
+        "<p class='muted'>結合市場資料、Groq Function Calling 與 PDF 財報檢索的研究助理。</p></div>"
+    )
+    with gr.Row():
+        with gr.Column(scale=1, min_width=260):
+            gr.Markdown("### ⚙️ 工作區設定")
+            api_key = gr.Textbox(label="Groq API Key", value=DEFAULT_API_KEY, type="password",
+                                 placeholder="輸入 Groq API Key",
+                                 info="僅在目前執行階段使用，請勿提交至 GitHub。")
+            model_name = gr.Textbox(label="Groq Model", value=DEFAULT_MODEL)
+            gr.Markdown("---")
+            gr.Markdown("### 📄 財報知識庫（RAG）")
+            pdf_files = gr.File(label="上傳文字型 PDF 財報", file_count="multiple",
+                                file_types=[".pdf"], type="filepath")
+            index_button = gr.Button("建立 / 重建 PDF 索引", variant="secondary")
+            index_status = gr.Markdown("尚未建立索引。")
+            index_button.click(build_report_index, inputs=[pdf_files],
+                               outputs=[report_state, index_status])
+            gr.Markdown("<p class='muted'>支援可抽取文字的 PDF。掃描型文件需先 OCR。"
+                        "索引暫存在目前執行階段，重啟後需重新上傳。</p>")
+        with gr.Column(scale=3, min_width=500):
+            with gr.Tabs():
+                with gr.Tab("💬 AI Research Chat"):
+                    gr.Markdown("### 與財務研究 Agent 對話")
+                    gr.Markdown("可詢問公司概況、歷史價格、股票比較，或針對已索引 PDF 財報提問。")
+                    chatbot = gr.Chatbot(label="Research Conversation", type="messages",
+                                         height=480, show_copy_button=True,
+                                         placeholder="輸入問題，開始你的財務研究…")
+                    with gr.Row():
+                        message = gr.Textbox(label="問題",
+                                             placeholder="例如：比較台積電與 NVIDIA 過去六個月的報酬",
+                                             lines=2, scale=8)
+                        send = gr.Button("送出", variant="primary", scale=1)
+                    clear = gr.Button("清除對話", size="sm", variant="secondary")
+                    chat_status = gr.Markdown()
+                    with gr.Accordion("🔍 Agent Tool Execution Trace", open=False):
+                        trace_output = gr.JSON(label="本次工具呼叫紀錄")
+                    chat_inputs = [message, chatbot, api_key, model_name, report_state]
+                    chat_outputs = [chatbot, trace_output, chat_status, message]
+                    send.click(chat_reply, inputs=chat_inputs, outputs=chat_outputs)
+                    message.submit(chat_reply, inputs=chat_inputs, outputs=chat_outputs)
+                    clear.click(lambda: ([], [], "對話已清除。", ""), outputs=chat_outputs)
+
+                with gr.Tab("📊 Market Overview"):
+                    gr.Markdown("### 個股市場資料")
+                    with gr.Row():
+                        overview_ticker = gr.Textbox(label="股票代碼 / 公司名稱", value="2330.TW")
+                        overview_period = gr.Dropdown(["1mo", "3mo", "6mo", "1y", "2y", "5y"],
+                                                      value="6mo", label="觀察期間")
+                    overview_button = gr.Button("取得市場資料", variant="primary")
+                    overview_summary = gr.Markdown()
+                    overview_plot = gr.Plot(label="Adjusted Price History")
+                    with gr.Accordion("檢視最近 20 筆原始資料", open=False):
+                        overview_table = gr.Dataframe(interactive=False)
+                    overview_button.click(market_overview, inputs=[overview_ticker, overview_period],
+                                          outputs=[overview_summary, overview_plot, overview_table])
+
+                with gr.Tab("⚖️ Stock Comparison"):
+                    gr.Markdown("### 雙股票績效比較")
+                    with gr.Row():
+                        ticker_a = gr.Textbox(label="股票 A", value="2330.TW")
+                        ticker_b = gr.Textbox(label="股票 B", value="NVDA")
+                        compare_period = gr.Dropdown(["1mo", "3mo", "6mo", "1y", "2y", "5y"],
+                                                     value="6mo", label="比較期間")
+                    compare_button = gr.Button("比較績效", variant="primary")
+                    compare_summary = gr.Markdown()
+                    compare_plot = gr.Plot(label="Normalized Performance")
+                    compare_button.click(compare_performance,
+                                         inputs=[ticker_a, ticker_b, compare_period],
+                                         outputs=[compare_summary, compare_plot])
+
+                with gr.Tab("🧩 Architecture & Notes"):
+                    gr.Markdown(
+                        """
+                        ### 系統架構
+
+                        Gradio UI → FinanceAgent → Groq Native Function Calling → Allowlisted Python Tools
+
+                        | 模組 | 技術與職責 |
+                        |---|---|
+                        | User Interface | Gradio Blocks、Chatbot、Plotly |
+                        | Agent Orchestration | Groq native function calling、工具白名單 |
+                        | Market Data | yfinance、pandas、確定性指標計算 |
+                        | Document RAG | pypdf、Sentence Transformers、cosine similarity |
+                        | Observability | Tool execution trace、PDF 檔名與頁碼 |
+
+                        ### 可靠性與限制
+                        - 市場數據來自 Yahoo Finance，可能延遲、缺漏或修訂。
+                        - PDF RAG 支援可抽取文字的文件；掃描檔需先 OCR。
+                        - 上傳文件與向量索引暫存在記憶體，服務重啟後不會保留。
+                        - AI 回答應回到原始資料核對；本工具僅供研究與教育展示，不構成投資建議。
+                        """
+                    )
+    gr.Markdown("<center>Financial Research Copilot · Built with Gradio, Groq, yfinance & RAG</center>")
+
+
+if __name__ == "__main__":
+    share = os.getenv("GRADIO_SHARE", "false").strip().lower() == "true"
+    demo.queue(default_concurrency_limit=2).launch(
+        server_name="0.0.0.0", server_port=int(os.getenv("PORT", "7860")), share=share
+    )
