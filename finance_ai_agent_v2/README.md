@@ -1,25 +1,51 @@
 # Financial Research Copilot v2
 
-A modular financial research assistant combining native LLM tool calling, deterministic market-data calculations, and PDF retrieval with page-level citations.
+A deployable Streamlit financial-research demo combining deterministic market-data tools, Groq native function calling, PDF RAG, and inspectable tool traces.
 
-## Improvements over the original notebook
+## Features
+- Stock overview, adjusted-price history, return and volatility calculations.
+- Cross-stock comparison using common trading dates.
+- Income statement, balance sheet, and cash-flow snapshots where Yahoo Finance coverage exists.
+- PDF ingestion and semantic retrieval with filename/page provenance.
+- Groq native function calling with an explicit allowlist and visible tool execution traces.
+- Streamlit UI with market overview, AI chat, comparison, and architecture tabs.
 
-- Replaces regex-parsed Thought/Action text with native JSON tool calling and an explicit tool allowlist.
-- Separates market data, PDF retrieval, agent orchestration, and UI into modules.
-- Uses Python for calculations; the LLM explains results rather than inventing numeric values.
-- Adds page-level PDF source metadata, validation, error handling, and tests.
-- Removes conflicting, repeated notebook-level package upgrades and separates secrets into environment variables.
+## Run locally
+From this directory:
+```bash
+python -m venv .venv
+# Windows: .venv\\Scripts\\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+```
+Set `GROQ_API_KEY` and optionally `GROQ_MODEL` in the environment, then:
+```bash
+streamlit run app.py
+```
+Run tests from this directory:
+```bash
+pytest -q
+```
 
-## Run
+## Deploy to Streamlit Community Cloud
+1. Create an app from this GitHub repository and select branch `feature/finance-ai-agent-v2`.
+2. Set the main file path to `finance_ai_agent_v2/app.py`.
+3. Add `GROQ_API_KEY` and optionally `GROQ_MODEL` under the app's Secrets settings. Example:
+   ```toml
+   GROQ_API_KEY = "your-key"
+   GROQ_MODEL = "openai/gpt-oss-120b"
+   ```
+4. Deploy. If the selected model is unavailable to your Groq account, choose a model enabled in your Groq Console.
 
-1. Create a virtual environment and install requirements.txt.
-2. Copy .env.example to .env and set GROQ_API_KEY.
-3. Run streamlit run app.py.
-4. Run tests with pytest -q.
-
-Market data uses Yahoo Finance via yfinance and may be delayed or incomplete. PDF retrieval requires text-based PDFs; scanned files need OCR. This is a research tool, not investment advice.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the full deployment guide.
 
 ## Architecture
+Streamlit UI -> FinanceAgent -> Groq native tool calling -> allowlisted Python functions.
+Market tools -> yfinance. PDF RAG -> pypdf -> SentenceTransformer embeddings -> cosine similarity -> filename/page citations.
 
-Streamlit UI -> FinanceAgent -> Groq native tool calling -> allowlisted Python tools.
-Market tools -> yfinance. PDF RAG -> pypdf -> sentence-transformer embeddings -> cosine retrieval -> filename/page citations.
+## Limitations
+- Yahoo Finance data may be delayed, incomplete, or revised; some tickers have limited financial-statement coverage.
+- PDF indexing currently supports text-extractable PDFs. Scanned PDFs need OCR.
+- Uploaded documents and embeddings are held in Streamlit session memory and are not persisted after the session ends.
+- The embedding model downloads on first use and may take time.
+- This is a research/education demo, not investment advice. Verify important figures against issuer filings.
