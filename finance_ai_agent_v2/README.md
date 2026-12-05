@@ -1,51 +1,75 @@
-# Financial Research Copilot v2
+# Financial Research Copilot
 
-A deployable Streamlit financial-research demo combining deterministic market-data tools, Groq native function calling, PDF RAG, and inspectable tool traces.
+An interactive AI financial-research application built with **Gradio**, **Groq native function calling**, deterministic market-data tools, and PDF retrieval-augmented generation (RAG).
 
-## Features
-- Stock overview, adjusted-price history, return and volatility calculations.
-- Cross-stock comparison using common trading dates.
-- Income statement, balance sheet, and cash-flow snapshots where Yahoo Finance coverage exists.
-- PDF ingestion and semantic retrieval with filename/page provenance.
-- Groq native function calling with an explicit allowlist and visible tool execution traces.
-- Streamlit UI with market overview, AI chat, comparison, and architecture tabs.
+## Product capabilities
 
-## Run locally
-From this directory:
-```bash
-python -m venv .venv
-# Windows: .venv\\Scripts\\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-```
-Set `GROQ_API_KEY` and optionally `GROQ_MODEL` in the environment, then:
-```bash
-streamlit run app.py
-```
-Run tests from this directory:
-```bash
-pytest -q
-```
-
-## Deploy to Streamlit Community Cloud
-1. Create an app from this GitHub repository and select branch `feature/finance-ai-agent-v2`.
-2. Set the main file path to `finance_ai_agent_v2/app.py`.
-3. Add `GROQ_API_KEY` and optionally `GROQ_MODEL` under the app's Secrets settings. Example:
-   ```toml
-   GROQ_API_KEY = "your-key"
-   GROQ_MODEL = "openai/gpt-oss-120b"
-   ```
-4. Deploy. If the selected model is unavailable to your Groq account, choose a model enabled in your Groq Console.
-
-See [DEPLOYMENT.md](DEPLOYMENT.md) for the full deployment guide.
+- **AI Research Chat** — ask questions about companies, market data, stock performance, and uploaded financial reports.
+- **Market Overview** — inspect adjusted-price history, period return, and annualized volatility.
+- **Stock Comparison** — compare two tickers using normalized adjusted prices over common trading dates.
+- **Financial Report RAG** — upload text-extractable PDF reports and retrieve relevant passages with filename/page provenance.
+- **Agent Execution Trace** — inspect tool names, arguments, and returned results to make agent behavior auditable.
 
 ## Architecture
-Streamlit UI -> FinanceAgent -> Groq native tool calling -> allowlisted Python functions.
-Market tools -> yfinance. PDF RAG -> pypdf -> SentenceTransformer embeddings -> cosine similarity -> filename/page citations.
+
+    Gradio Blocks UI
+          |
+          v
+    FinanceAgent (Groq Native Function Calling)
+          |
+          +---- Allowlisted market-data tools ---- yfinance / pandas
+          |
+          +---- Financial-report search ---------- pypdf / Sentence Transformers
+          |
+          v
+    Answer + Tool Execution Trace + Source Provenance
+
+The LLM selects tools and explains results. Financial metrics such as returns and volatility are calculated by deterministic Python functions rather than invented by the model.
+
+## Run in Google Colab
+
+Open a Colab notebook and run:
+
+    %cd /content
+    !git clone -b feature/finance-ai-agent-v2 https://github.com/nycujack/Machine_Learning_Projects2.git
+    %cd /content/Machine_Learning_Projects2/finance_ai_agent_v2
+    %pip install -q -r requirements.txt
+
+Then launch the app with a public Gradio share link:
+
+    import os
+    os.environ["GRADIO_SHARE"] = "true"
+    !python app.py
+
+Keep the cell running while using the temporary share URL. Colab runtimes and share links are temporary; restart requires reinstalling dependencies and launching again.
+
+## Run locally
+
+From this directory:
+
+    python -m venv .venv
+    # Windows: .venv\\Scripts\\activate
+    # macOS/Linux: source .venv/bin/activate
+    pip install -r requirements.txt
+
+Set GROQ_API_KEY and optionally GROQ_MODEL as environment variables, then run:
+
+    python app.py
+
+Open http://localhost:7860.
+
+## Deploy
+
+For a persistent public demo, use **Hugging Face Spaces (Gradio SDK)**. Upload the contents of finance_ai_agent_v2/ as the Space repository root, set the Space SDK to Gradio, and configure GROQ_API_KEY (and optionally GROQ_MODEL) as Space secrets. See DEPLOYMENT.md.
+
+## Dependencies
+
+See requirements.txt. Plotly is pinned to 5.24.1 to avoid depending on internal validator modules that changed across major versions.
 
 ## Limitations
-- Yahoo Finance data may be delayed, incomplete, or revised; some tickers have limited financial-statement coverage.
-- PDF indexing currently supports text-extractable PDFs. Scanned PDFs need OCR.
-- Uploaded documents and embeddings are held in Streamlit session memory and are not persisted after the session ends.
+
+- Yahoo Finance data may be delayed, incomplete, or revised; statement coverage varies by ticker.
+- PDF indexing supports text-extractable PDFs. Scanned documents require OCR.
+- Uploaded files and embeddings are held in process memory and are not persisted after restart.
 - The embedding model downloads on first use and may take time.
 - This is a research/education demo, not investment advice. Verify important figures against issuer filings.
