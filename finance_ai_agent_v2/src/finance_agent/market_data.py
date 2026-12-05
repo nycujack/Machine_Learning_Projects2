@@ -80,9 +80,11 @@ def get_financial_statements(ticker: str) -> dict:
         for metric, values in frame.iterrows():
             row = {"metric": str(metric)}
             for date, value in values.items():
-                row[str(date.date()) if hasattr(date, "date") else str(date)] = (
-                    value.item() if hasattr(value, "item") else value
-                )
+                key = str(date.date()) if hasattr(date, "date") else str(date)
+                if pd.isna(value):
+                    row[key] = None
+                else:
+                    row[key] = value.item() if hasattr(value, "item") else value
             rows.append(row)
         output["statements"][label] = {"available": True, "rows": rows[:80]}
     return output
