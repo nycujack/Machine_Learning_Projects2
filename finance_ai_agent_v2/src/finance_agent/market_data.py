@@ -62,6 +62,31 @@ def compare_stocks(ticker_a: str, ticker_b: str, period: str = "6mo") -> dict:
     return {"period":period,"results":{a:round(float(returns[a]),2),b:round(float(returns[b]),2)},
             "method":"Adjusted close; common trading dates","source":"Yahoo Finance"}
 
+def get_financial_statements(ticker: str) -> dict:
+    """Return compact statement snapshots; provider coverage varies by ticker."""
+    symbol = normalize_ticker(ticker)
+    stock = yf.Ticker(symbol)
+    output = {"ticker": symbol, "source": "Yahoo Finance via yfinance", "statements": {}}
+    for label, attr in (("income_statement", "income_stmt"),
+                        ("balance_sheet", "balance_sheet"),
+                        ("cash_flow", "cashflow")):
+        frame = getattr(stock, attr)
+        if frame is None or frame.empty:
+            output["statements"][label] = {"available": False, "rows": []}
+            continue
+        frame = frame.iloc[:, :4].copy()
+        frame = frame.where(pd.notna(frame), None)
+        rows = []
+        for metric, values in frame.iterrows():
+            row = {"metric": str(metric)}
+            for date, value in values.items():
+                row[str(date.date()) if hasattr(date, "date") else str(date)] = (
+                    value.item() if hasattr(value, "item") else value
+                )
+            rows.append(row)
+        output["statements"][label] = {"available": True, "rows": rows[:80]}
+    return output
+
 def calculate_growth_rate(current_value: float, previous_value: float) -> dict:
     if float(previous_value) == 0:
         raise ValueError("前期數值不可為 0。")
