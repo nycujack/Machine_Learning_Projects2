@@ -94,3 +94,7 @@ pytest -q
 - Uploaded files and embeddings remain in process memory and are not persisted after restart.
 - The embedding model downloads on first use and may take time.
 - This is a research and education demo, not investment advice. Verify important figures against issuer filings.
+
+## Token-budget safeguards
+
+The agent bounds recent chat history, truncates oversized questions, limits PDF retrieval to three concise passages, caps tool-result payloads, and limits completion tokens. These safeguards reduce the chance of exceeding Groq's per-minute token budget. If a request is still rejected, wait for the rate-limit window to reset and ask a narrower question (for example, one company and one reporting period at a time).
